@@ -291,6 +291,39 @@ footer{text-align:center;margin-top:40px;font-size:11px;color:var(--fe);font-fam
         return null;
       }
     };
+    // Mescla transacional da lista de OPs: nunca sobrescreve a lista inteira.
+    // Une local + Firebase por ID; OPs excluídas ficam registradas em 'ci_ops_excluidas'.
+    window.fsMergeOps = async (local, tombLocal, dirtyIds) => {
+      const refO = doc(window._db,'hub','ci_ordens_producao');
+      const refT = doc(window._db,'hub','ci_ops_excluidas');
+      const dirty = new Set(dirtyIds||[]);
+      return await runTransaction(window._db, async (tx) => {
+        const sO = await tx.get(refO), sT = await tx.get(refT);
+        let remote = [];
+        if(sO.exists()){ try{ remote = JSON.parse(sO.data().data); }catch(e){ throw new Error('lista remota ilegível'); } }
+        if(!Array.isArray(remote)) remote = [];
+        let tomb = {};
+        if(sT.exists()){ try{ tomb = JSON.parse(sT.data().data)||{}; }catch(e){ tomb = {}; } }
+        Object.assign(tomb, tombLocal||{});
+        const rById = {};
+        remote.forEach(o=>{ if(o&&o.id) rById[o.id]=o; });
+        const out = [], seen = new Set();
+        (local||[]).forEach(l=>{
+          if(!l||!l.id||tomb[l.id]||seen.has(l.id)) return;
+          seen.add(l.id);
+          const r = rById[l.id];
+          if(!r){ out.push(l); return; }
+          if(dirty.has(l.id)) out.push(((l._upd||0)>=(r._upd||0)) ? l : r);
+          else out.push(r);
+        });
+        remote.forEach(r=>{
+          if(r&&r.id&&!tomb[r.id]&&!seen.has(r.id)){ seen.add(r.id); out.push(r); }
+        });
+        tx.set(refO,{data:JSON.stringify(out)});
+        tx.set(refT,{data:JSON.stringify(tomb)});
+        return {merged:out, tomb};
+      });
+    };
     window.fsLogout = () => signOut(window._auth).then(()=>window.location.href='login.html');
     onAuthStateChanged(window._auth, user => {
       if(!user){ window.location.href='login.html'; return; }
@@ -378,7 +411,8 @@ function _mostrarSync(ativo, erro){
 }
 window._onFirebaseReady = function() {
   if(_fsReady) return; _fsReady = true;
-  Object.entries(_fsPendentes).forEach(([key,{value}])=>_fsSend(key,value,0));
+  Object.entries(_fsPendentes).forEach(([key,{value}])=>{ if(key!==OP_KEY) _fsSend(key,value,0); });
+  _agendarMerge();
   _fsKeys.forEach(key => {
     window.fsListen(key, value => {
       if(value===null) return;
@@ -395,7 +429,76 @@ const SEQ_KEY = 'ci_lote_seq';
 
 // ── STORAGE ───────────────────────────────────────────────────────────────────
 function loadOrdens(){ try{ return _lsGet(OP_KEY, []) }catch(e){ return [] } }
-function saveOrdens(o){ try{ _lsSet(OP_KEY, o) }catch(e){} }
+// ── Gravação segura das OPs: mescla por ID com o Firebase (nunca sobrescreve a lista toda) ──
+var _opsSnap = {}, _opsDirty = new Set(), _opsTomb = {};
+var _mergeTimer = null, _mergeBusy = false, _mergeAgain = false;
+try{ _opsTomb = JSON.parse(localStorage.getItem('ci_ops_excluidas')||'{}')||{}; }catch(e){ _opsTomb = {}; }
+function _opStr(op){ const c=Object.assign({},op); delete c._upd; return JSON.stringify(c); }
+function _opsSnapReset(list){ _opsSnap={}; (list||[]).forEach(op=>{ if(op&&op.id) _opsSnap[op.id]=_opStr(op); }); }
+function saveOrdens(o){
+  const now = Date.now();
+  try{
+    o.forEach(op=>{
+      if(!op||!op.id) return;
+      const st = _opStr(op);
+      if(_opsSnap[op.id]!==st){ op._upd=now; _opsDirty.add(op.id); _opsSnap[op.id]=st; }
+    });
+    localStorage.setItem(OP_KEY, JSON.stringify(o));
+    _ultimoSave[OP_KEY]=now;
+  }catch(e){}
+  _agendarMerge();
+}
+function _agendarMerge(){ clearTimeout(_mergeTimer); _mergeTimer=setTimeout(_executarMerge,400); }
+async function _executarMerge(){
+  _mergeTimer=null;
+  if(!_fsReady || !window.fsMergeOps) return;   // quando o Firebase ficar pronto, _onFirebaseReady chama de novo
+  if(_mergeBusy){ _mergeAgain=true; return; }
+  _mergeBusy=true; _mostrarSync(true);
+  try{
+    const enviados = {};
+    _opsDirty.forEach(id=>{ enviados[id]=_opsSnap[id]; });
+    const r = await window.fsMergeOps(ordens, _opsTomb, Object.keys(enviados));
+    Object.keys(enviados).forEach(id=>{ if(_opsSnap[id]===enviados[id]) _opsDirty.delete(id); });
+    _opsTomb = r.tomb||_opsTomb;
+    try{ localStorage.setItem('ci_ops_excluidas', JSON.stringify(_opsTomb)); }catch(e){}
+    _aplicarMerge(r.merged);
+    _mostrarSync(false);
+  }catch(e){
+    console.error('merge de OPs falhou:', e);
+    _mostrarSync(false,true);
+    setTimeout(_agendarMerge,5000);
+  }finally{
+    _mergeBusy=false;
+    if(_mergeAgain){ _mergeAgain=false; _agendarMerge(); }
+  }
+}
+function _aplicarMerge(lista){
+  const localById = {}; ordens.forEach(o=>{ if(o&&o.id) localById[o.id]=o; });
+  const ids = new Set();
+  let final = (lista||[]).filter(o=>o&&o.id&&!_opsTomb[o.id]).map(o=>{
+    ids.add(o.id);
+    return (_opsDirty.has(o.id) && localById[o.id]) ? localById[o.id] : o;
+  });
+  // OPs criadas/editadas durante o envio (ainda não confirmadas) continuam na lista
+  const novas = ordens.filter(o=>o&&o.id&&!ids.has(o.id)&&_opsDirty.has(o.id)&&!_opsTomb[o.id]);
+  final = novas.concat(final);
+  if(JSON.stringify(final)===JSON.stringify(ordens)) return;
+  const ativoId = (ordemAtiva!==null && ordens[ordemAtiva]) ? ordens[ordemAtiva].id : null;
+  const ativoAntes = ativoId ? _opStr(ordens[ordemAtiva]) : null;
+  ordens.splice(0, ordens.length, ...final);
+  try{ localStorage.setItem(OP_KEY, JSON.stringify(ordens)); }catch(e){}
+  _ultimoSave[OP_KEY]=Date.now();
+  _opsSnapReset(ordens);
+  if(ativoId){
+    const ni = ordens.findIndex(o=>o.id===ativoId);
+    ordemAtiva = ni>=0 ? ni : null;
+  }
+  renderLista();
+  if(ordemAtiva!==null && ordens[ordemAtiva] && _opStr(ordens[ordemAtiva])!==ativoAntes){
+    const ae=document.activeElement;
+    if(!ae || !/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) renderForm();
+  }
+}
 async function nextSeq(){
   const ano = new Date().getFullYear().toString().slice(2);
 
@@ -432,6 +535,7 @@ async function nextSeq(){
 
 // ── STATE ─────────────────────────────────────────────────────────────────────
 let ordens = loadOrdens();
+_opsSnapReset(ordens);
 let ordemAtiva = null;
 
 // ── HELPERS ───────────────────────────────────────────────────────────────────
@@ -607,8 +711,14 @@ function toggleConcluida(){
 }
 function excluirOrdem(){
   if(ordemAtiva===null) return;
-  if(!confirm('Excluir esta ordem de produção?')) return;
-  ordens.splice(ordemAtiva,1); saveOrdens(ordens);
+  const _op = ordens[ordemAtiva];
+  if(!_op) return;
+  if(!confirm('Excluir a ordem de produção '+(_op.cod||'')+' – '+(_op.produto||'')+'?')) return;
+  const _idx = ordens.findIndex(x=>x.id===_op.id);
+  if(_idx<0) return;
+  _opsTomb[_op.id]=Date.now();
+  try{ localStorage.setItem('ci_ops_excluidas', JSON.stringify(_opsTomb)); }catch(e){}
+  ordens.splice(_idx,1); delete _opsSnap[_op.id]; _opsDirty.delete(_op.id); saveOrdens(ordens);
   ordemAtiva=null; renderLista();
   document.getElementById('form-wrap').innerHTML = '<div style="text-align:center;padding:60px 0;color:var(--fe);font-family:Fraunces,serif;font-style:italic;font-size:15px">Selecione uma ordem ou crie uma nova</div>';
 }
@@ -2117,10 +2227,10 @@ document.addEventListener('DOMContentLoaded', function(){
   
 // Recarregar ao receber dados do Firebase em outro dispositivo
 window._onDataUpdate = function(key) {
-  if(key === OP_KEY || key === SEQ_KEY){
-    ordens = loadOrdens();
-    renderLista();
-    if(ordemAtiva !== null && ordens[ordemAtiva]) renderForm();
+  if(key === OP_KEY){
+    // Atualização vinda de outro aparelho/aba: mescla por ID, preservando edições locais pendentes
+    if(_mergeBusy || _opsDirty.size){ _agendarMerge(); return; }
+    _aplicarMerge(loadOrdens());
   }
 };
 </script>

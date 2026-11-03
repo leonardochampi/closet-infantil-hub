@@ -600,7 +600,6 @@ async function novaOrdem(){
     etapas: [
       { id:'est1', nome:'Estamparia Nuca', tipo:'estamparia', fornecedor:'', status:'aguardando', data_envio:'', data_retorno_prev:'', data_retorno_real:'', obs:'', ck:{}, ativa:false, imprimir:false },
       { id:'est2', nome:'Estamparia Frente', tipo:'estamparia', fornecedor:'', status:'aguardando', data_envio:'', data_retorno_prev:'', data_retorno_real:'', obs:'', ck:{}, ativa:false, imprimir:false },
-      { id:'friso', nome:'Friso', tipo:'friso', fornecedor:'', status:'aguardando', data_envio:'', data_retorno_prev:'', data_retorno_real:'', obs:'', ck:{}, ativa:false, imprimir:false },
       { id:'cos',  nome:'Costura',         tipo:'costura',  fornecedor:'', status:'aguardando', data_envio:'', data_retorno_prev:'', data_retorno_real:'', obs:'', ck:{}, ativa:false, imprimir:false },
       { id:'bot',  nome:'Botão',             tipo:'botao',    fornecedor:'', status:'aguardando', data_envio:'', data_retorno_prev:'', data_retorno_real:'', obs:'', ck:{}, ativa:false, imprimir:false },
       { id:'rev',  nome:'Revisão / Embalagem', tipo:'revisao',    fornecedor:'', status:'aguardando', data_envio:'', data_retorno_prev:'', data_retorno_real:'', obs:'', ck:{}, ativa:false, imprimir:false },
@@ -1441,6 +1440,8 @@ function renderForm(){
   const total = totalGrade(o.grade);
 
   const etapasHtml = o.etapas.map((e,ei) => {
+    // Friso saiu da OP: só aparece em OPs antigas que já tinham a etapa ativa (histórico)
+    if(e.tipo==='friso' && !e.ativa) return '';
     let ckHtml = '';
     if(e.tipo==='estamparia') ckHtml = renderCkEstamparia(ei);
     else if(e.tipo==='friso') ckHtml = renderCkFriso(ei);

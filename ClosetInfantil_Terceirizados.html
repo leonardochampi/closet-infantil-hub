@@ -161,12 +161,51 @@ footer{text-align:center;margin-top:40px;font-size:11px;color:var(--fe);font-fam
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
     import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-    import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+    import { getFirestore, doc, getDoc, setDoc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
     const _FC = {apiKey:"AIzaSyDtgPZ5sMOEb5ObqhVF-cVyTD6s6ENubKA",authDomain:"closet-infantil-hub.firebaseapp.com",projectId:"closet-infantil-hub",storageBucket:"closet-infantil-hub.firebasestorage.app",messagingSenderId:"580715110559",appId:"1:580715110559:web:f6751ad3ba3376206442aa"};
     const _app = initializeApp(_FC);
     window._auth = getAuth(_app);
     window._db   = getFirestore(_app);
     window.fsSet = async (key, value) => { await setDoc(doc(window._db,'hub',key),{data:JSON.stringify(value)}); };
+    // Mescla transacional (lista por ID ou dicionário por chave) — nunca sobrescreve o documento todo.
+    window.fsMerge = async (key, kind, local, dirtyIds, tombLocal) => {
+      const ref = doc(window._db,'hub',key);
+      const refT = doc(window._db,'hub',key+'_excl');
+      const dirty = new Set(dirtyIds||[]);
+      return await runTransaction(window._db, async (tx) => {
+        const sO = await tx.get(ref), sT = await tx.get(refT);
+        let remote = (kind==='list') ? [] : {};
+        if(sO.exists()){ try{ remote = JSON.parse(sO.data().data); }catch(e){ throw new Error('documento remoto ilegível'); } }
+        let tomb = {};
+        if(sT.exists()){ try{ tomb = JSON.parse(sT.data().data)||{}; }catch(e){ tomb = {}; } }
+        dirty.forEach(id=>{ delete tomb[id]; });
+        Object.assign(tomb, tombLocal||{});
+        let out;
+        if(kind==='list'){
+          if(!Array.isArray(remote)) remote = [];
+          const rBy = {}; remote.forEach(o=>{ if(o&&o.id) rBy[o.id]=o; });
+          out = []; const seen = new Set();
+          (local||[]).forEach(l=>{
+            if(!l||!l.id||tomb[l.id]||seen.has(l.id)) return;
+            seen.add(l.id);
+            const r = rBy[l.id];
+            out.push((!r || dirty.has(l.id)) ? l : r);
+          });
+          remote.forEach(r=>{ if(r&&r.id&&!tomb[r.id]&&!seen.has(r.id)){ seen.add(r.id); out.push(r); } });
+        } else {
+          if(!remote || typeof remote!=='object' || Array.isArray(remote)) remote = {};
+          out = Object.assign({}, remote);
+          Object.keys(local||{}).forEach(k=>{
+            if(tomb[k]) return;
+            if(dirty.has(k) || !(k in remote)) out[k] = local[k];
+          });
+          Object.keys(tomb).forEach(k=>{ delete out[k]; });
+        }
+        tx.set(ref,{data:JSON.stringify(out)});
+        tx.set(refT,{data:JSON.stringify(tomb)});
+        return {merged:out, tomb};
+      });
+    };
     window.fsGet = async (key) => { const s=await getDoc(doc(window._db,'hub',key)); if(!s.exists()) return null; try{ return JSON.parse(s.data().data); }catch(e){ return null; } };
     window.fsListen = (key, cb) => onSnapshot(doc(window._db,'hub',key), s => { if(!s.exists()){ cb(null); return; } try{ cb(JSON.parse(s.data().data)); }catch(e){ cb(null); } });
     window.fsLogout = () => signOut(window._auth).then(()=>window.location.href='login.html');
@@ -255,24 +294,111 @@ function _mostrarSync(ativo, erro){
 }
 window._onFirebaseReady = function() {
   if(_fsReady) return; _fsReady = true;
-  Object.entries(_fsPendentes).forEach(([key,{value}])=>_fsSend(key,value,0));
+  Object.entries(_fsPendentes).forEach(([key,{value}])=>{ if(!_sync[key]) _fsSend(key,value,0); });
+  Object.keys(_sync).forEach(k=>_agendarSync(k));
   _fsKeys.forEach(key => {
     window.fsListen(key, value => {
       if(value===null) return;
+      if(_sync[key]){
+        // Dados mesclados por ID/chave: nunca troca o localStorage às cegas
+        const s=_sync[key];
+        if(s.busy || s.dirty.size){ _agendarSync(key); return; }
+        _aplicarSync(key, value);
+        return;
+      }
       if(Date.now()-(_ultimoSave[key]||0) < 3000) return;
       try{ localStorage.setItem(key, JSON.stringify(value)); }catch(e){}
       if(typeof window._onDataUpdate==='function') window._onDataUpdate(key);
     });
   });
 };
+
+// ── Gravação segura (mescla com o Firebase por ID / chave) ───────────────────
+const _sync = {};
+function _syncInit(key, kind){
+  const s = _sync[key] = { kind, snap:{}, dirty:new Set(), tomb:{}, timer:null, busy:false, again:false };
+  try{ s.tomb = JSON.parse(localStorage.getItem('ci_tomb_'+key)||'{}')||{}; }catch(e){ s.tomb = {}; }
+  _syncSnapReset(key, _lsGet(key, kind==='list'?[]:{}));
+}
+function _syncComoMapa(s, v){
+  if(s.kind==='list'){ const m={}; (v||[]).forEach(x=>{ if(x&&x.id) m[x.id]=x; }); return m; }
+  return v||{};
+}
+function _syncSnapReset(key, v){
+  const s=_sync[key], m=_syncComoMapa(s, v); s.snap={};
+  Object.keys(m).forEach(id=>{ s.snap[id]=JSON.stringify(m[id]); });
+}
+function _salvarSync(key, value){
+  const s=_sync[key], now=Date.now();
+  try{
+    const m=_syncComoMapa(s, value);
+    Object.keys(m).forEach(id=>{
+      const st=JSON.stringify(m[id]);
+      if(s.snap[id]!==st){ s.snap[id]=st; s.dirty.add(id); delete s.tomb[id]; }
+    });
+    Object.keys(s.snap).forEach(id=>{
+      if(!(id in m)){ delete s.snap[id]; s.dirty.delete(id); s.tomb[id]=now; }
+    });
+    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem('ci_tomb_'+key, JSON.stringify(s.tomb));
+    _ultimoSave[key]=now;
+  }catch(e){}
+  _agendarSync(key);
+}
+function _agendarSync(key){ const s=_sync[key]; clearTimeout(s.timer); s.timer=setTimeout(()=>_executarSync(key),400); }
+async function _executarSync(key){
+  const s=_sync[key]; s.timer=null;
+  if(!_fsReady || !window.fsMerge) return;
+  if(s.busy){ s.again=true; return; }
+  s.busy=true; _mostrarSync(true);
+  try{
+    const local=_lsGet(key, s.kind==='list'?[]:{});
+    const enviados={}; s.dirty.forEach(id=>{ enviados[id]=s.snap[id]; });
+    const r=await window.fsMerge(key, s.kind, local, Object.keys(enviados), s.tomb);
+    Object.keys(enviados).forEach(id=>{ if(s.snap[id]===enviados[id]) s.dirty.delete(id); });
+    s.tomb=r.tomb||s.tomb;
+    try{ localStorage.setItem('ci_tomb_'+key, JSON.stringify(s.tomb)); }catch(e){}
+    _aplicarSync(key, r.merged);
+    _mostrarSync(false);
+  }catch(e){
+    console.error('merge falhou ('+key+'):', e);
+    _mostrarSync(false,true);
+    setTimeout(()=>_agendarSync(key),5000);
+  }finally{
+    s.busy=false;
+    if(s.again){ s.again=false; _agendarSync(key); }
+  }
+}
+function _aplicarSync(key, remoto){
+  const s=_sync[key];
+  const local=_lsGet(key, s.kind==='list'?[]:{});
+  const lm=_syncComoMapa(s, local);
+  let final;
+  if(s.kind==='list'){
+    const ids=new Set();
+    final=(remoto||[]).filter(o=>o&&o.id&&!s.tomb[o.id]).map(o=>{ ids.add(o.id); return (s.dirty.has(o.id)&&lm[o.id])?lm[o.id]:o; });
+    final=Object.keys(lm).filter(id=>!ids.has(id)&&s.dirty.has(id)&&!s.tomb[id]).map(id=>lm[id]).concat(final);
+  } else {
+    final=Object.assign({}, remoto||{});
+    Object.keys(s.tomb).forEach(k=>{ if(!s.dirty.has(k)) delete final[k]; });
+    s.dirty.forEach(k=>{ if(k in lm) final[k]=lm[k]; });
+  }
+  if(JSON.stringify(final)===JSON.stringify(local)) return;
+  try{ localStorage.setItem(key, JSON.stringify(final)); }catch(e){}
+  _ultimoSave[key]=Date.now();
+  _syncSnapReset(key, final);
+  if(typeof window._onDataUpdate==='function') window._onDataUpdate(key);
+}
 // ─────────────────────────────────────────────────────────────────────────────
 
 const OP_KEY   = 'ci_ordens_producao';
 
 function loadTerc(){ try{ return _lsGet(TERC_KEY, []) }catch(e){ return [] } }
-function saveTerc(d){ try{ _lsSet(TERC_KEY, d) }catch(e){} }
+function saveTerc(d){ try{ _salvarSync(TERC_KEY, d) }catch(e){} }
 function loadFech(){ try{ return _lsGet(FECH_KEY, {}) }catch(e){ return {} } }
-function saveFech(d){ try{ _lsSet(FECH_KEY, d) }catch(e){} }
+function saveFech(d){ try{ _salvarSync(FECH_KEY, d) }catch(e){} }
+_syncInit(TERC_KEY,'list');
+_syncInit(FECH_KEY,'dict');
 // Helper: buscar serviço pelo tipo de peça da OP
 function findServPorTipo(servicos, tipoPeca, etapaId){
   const servs = servicos.filter(s=>s.etapa_id===etapaId);
@@ -1740,7 +1866,9 @@ if(!isNaN(_idxParam) && _idxParam >= 0 && _idxParam < terceirizados.length){
 // Recarregar ao receber dados do Firebase em outro dispositivo
 window._onDataUpdate = function(key) {
   if(key === TERC_KEY || key === FECH_KEY){
+    const _idAtivo = (tercAtivo!==null && terceirizados[tercAtivo]) ? terceirizados[tercAtivo].id : null;
     terceirizados = loadTerc();
+    if(_idAtivo){ const _ni = terceirizados.findIndex(t=>t.id===_idAtivo); tercAtivo = _ni>=0 ? _ni : null; }
     renderListaTerc();
     renderMain();
   }

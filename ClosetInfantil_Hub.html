@@ -516,12 +516,15 @@ function carregarBackup(input){
       statusEl.textContent = '✅ ' + restaurados + ' módulos restaurados (backup de ' + dataBackup + '). Sincronizando com nuvem e recarregando...';
 
       // Enviar ao Firebase em background (não bloqueia o reload)
+      // A restauração substitui tudo: zera também os registros de exclusão (usados na mesclagem)
+      ['ci_ops_excluidas','ci_tomb_ci_terceirizados','ci_tomb_ci_fechamentos'].forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} });
       if(window.fsSet){
         BACKUP_KEYS.forEach(function(item){
           if(dados.modulos[item.key] !== undefined){
             window.fsSet(item.key, dados.modulos[item.key]).catch(function(){});
           }
         });
+        ['ci_ops_excluidas','ci_terceirizados_excl','ci_fechamentos_excl'].forEach(function(k){ window.fsSet(k, {}).catch(function(){}); });
       }
 
       if(codsDuplicados.length){

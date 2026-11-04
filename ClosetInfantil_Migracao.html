@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Closet Infantil — Migração e Conferência (TESTE)</title>
+<style>
+:root{--pa:#FAEFDA;--pa2:#F2E4C9;--ch:#4A3524;--fe:#B5916B;--fe2:#D4B898;--wh:#fff;--gn:#3B6D11;--gn2:#EAF3E6;--rd:#A32D2D;--rd2:#FBEAEA;--am:#9A6A00}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Poppins','Segoe UI',Arial,sans-serif;background:var(--pa);color:var(--ch);padding:20px 16px 60px}
+.wrap{max-width:860px;margin:0 auto}
+h1{font-size:20px;margin-bottom:4px}
+.sub{font-size:12px;color:var(--fe);margin-bottom:16px}
+.tag{display:inline-block;background:var(--rd);color:#fff;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;letter-spacing:.05em;margin-left:6px;vertical-align:middle}
+.card{background:var(--wh);border:1px solid var(--fe2);border-radius:12px;padding:16px 18px;margin-bottom:14px}
+.card h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--fe);margin-bottom:10px}
+label{font-size:12px;font-weight:600;display:block;margin:8px 0 3px}
+input[type=email],input[type=password]{width:100%;padding:8px 10px;border:1px solid var(--fe2);border-radius:8px;font:inherit;font-size:13px}
+button{background:var(--ch);color:var(--pa);border:none;padding:9px 18px;border-radius:20px;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;margin:10px 8px 0 0}
+button.sec{background:transparent;color:var(--ch);border:1.5px solid var(--fe2)}
+button:disabled{opacity:.4;cursor:not-allowed}
+.log{font-family:Consolas,monospace;font-size:12px;background:var(--pa);border-radius:8px;padding:10px 12px;max-height:340px;overflow:auto;white-space:pre-wrap;line-height:1.5}
+.ok{color:var(--gn);font-weight:600}.er{color:var(--rd);font-weight:600}.wa{color:var(--am);font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+td,th{padding:5px 8px;border-bottom:1px solid var(--pa2);text-align:left}
+th{color:var(--fe);font-size:11px;text-transform:uppercase}
+.big{font-size:15px;font-weight:700;padding:10px 12px;border-radius:8px;margin-top:10px}
+.big.ok{background:var(--gn2)}.big.er{background:var(--rd2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Migração e Conferência das OPs <span class="tag">PROJETO DE TESTE</span></h1>
+  <div class="sub">Este arquivo grava SOMENTE no projeto <b>closet-infantil-hub-teste</b>. Não altera o Hub de produção.</div>
+
+  <div class="card" id="c-login">
+    <h2>1 · Entrar</h2>
+    <label>E-mail do usuário de teste</label><input type="email" id="email" autocomplete="username"/>
+    <label>Senha</label><input type="password" id="senha" autocomplete="current-password"/>
+    <button id="btn-login">Entrar</button>
+    <div id="login-st" style="font-size:12px;margin-top:8px"></div>
+  </div>
+
+  <div class="card" id="c-arq" style="display:none">
+    <h2>2 · Backup de origem</h2>
+    <div style="font-size:12.5px;margin-bottom:6px">Escolha o arquivo de backup do Hub (ex.: <b>ClosetInfantil_dados_31-10-2026.json</b>).</div>
+    <input type="file" id="arq" accept=".json"/>
+    <div id="resumo" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card" id="c-acao" style="display:none">
+    <h2>3 · Migrar e conferir</h2>
+    <div style="font-size:12.5px">A migração cria um documento por OP em <b>ordens/</b> e o contador de lotes em <b>contadores/lote</b>. É seguro repetir: cada OP é gravada pelo seu ID, sem duplicar.</div>
+    <button id="btn-migrar" disabled>Migrar OPs para o teste</button>
+    <button id="btn-conferir" class="sec" disabled>Conferir (comparar origem × Firebase)</button>
+    <div id="resultado"></div>
+  </div>
+
+  <div class="card"><h2>Registro</h2><div class="log" id="log">Aguardando login…</div></div>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { getFirestore, collection, doc, getDocs, getDoc, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+// PROJETO DE TESTE (não é o de produção)
+const firebaseConfig = {
+  apiKey: "AIzaSyC1hZVFqCQ3F4fzJppiYWSveKdi3Ypf34I",
+  authDomain: "closet-infantil-hub-teste.firebaseapp.com",
+  projectId: "closet-infantil-hub-teste",
+  storageBucket: "closet-infantil-hub-teste.firebasestorage.app",
+  messagingSenderId: "937047573174",
+  appId: "1:937047573174:web:bde8e22dd00e5ce7081c17"
+};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+function log(msg, cls){ const s=document.createElement('div'); if(cls) s.className=cls; s.textContent=msg; logEl.appendChild(s); logEl.scrollTop=logEl.scrollHeight; }
+
+// ── utilidades puras (testadas fora do navegador) ───────────────────────────
+function estavel(x){
+  if(Array.isArray(x)) return '['+x.map(estavel).join(',')+']';
+  if(x && typeof x==='object') return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+estavel(x[k])).join(',')+'}';
+  return JSON.stringify(x);
+}
+function limparMeta(d){ const c=Object.assign({},d); Object.keys(c).forEach(k=>{ if(k.startsWith('_')) delete c[k]; }); return c; }
+function totalPecas(ops){ return ops.reduce((s,o)=>s+Object.values(o.grade||{}).reduce((a,b)=>a+(parseInt(b)||0),0),0); }
+function comparar(origem, destino){
+  const dest={}; destino.forEach(d=>{ dest[d.id]=d; });
+  const orig={}; origem.forEach(o=>{ orig[o.id]=o; });
+  const faltando=[], diferentes=[], extras=[];
+  origem.forEach(o=>{
+    const d=dest[o.id];
+    if(!d){ faltando.push(o); return; }
+    if(estavel(o)!==estavel(limparMeta(d))) diferentes.push(o);
+  });
+  destino.forEach(d=>{ if(!orig[d.id]) extras.push(d); });
+  return {faltando,diferentes,extras};
+}
+
+let backup=null, ops=[], seq=null, usuario=null;
+
+$('btn-login').onclick = async ()=>{
+  $('login-st').textContent='Entrando…';
+  try{
+    const r = await signInWithEmailAndPassword(auth, $('email').value.trim(), $('senha').value);
+    usuario = r.user.email;
+    $('login-st').innerHTML='<span class="ok">Conectado como '+usuario+'</span>';
+    $('c-arq').style.display='block';
+    log('Login OK ('+usuario+'). Projeto: '+firebaseConfig.projectId,'ok');
+  }catch(e){ $('login-st').innerHTML='<span class="er">Falha no login: '+e.message+'</span>'; log('Falha no login: '+e.message,'er'); }
+};
+
+$('arq').onchange = async (ev)=>{
+  const f=ev.target.files[0]; if(!f) return;
+  try{
+    backup = JSON.parse(await f.text());
+    ops = backup.modulos && backup.modulos.ci_ordens_producao;
+    seq = backup.modulos && backup.modulos.ci_lote_seq;
+    if(!Array.isArray(ops)) throw new Error('O arquivo não tem a lista de OPs (ci_ordens_producao).');
+    const ids=new Set(ops.map(o=>o.id)), cods=new Set(ops.map(o=>o.cod));
+    const problemas=[];
+    if(ids.size!==ops.length) problemas.push('IDs repetidos');
+    if(cods.size!==ops.length) problemas.push('códigos de OP repetidos');
+    if(ops.some(o=>!o.id)) problemas.push('OP sem ID');
+    $('resumo').innerHTML='<table><tr><th>Item</th><th>Valor</th></tr>'+
+      '<tr><td>Data do backup</td><td>'+(backup.data||'—')+'</td></tr>'+
+      '<tr><td>OPs no arquivo</td><td><b>'+ops.length+'</b></td></tr>'+
+      '<tr><td>Total de peças (soma das grades)</td><td><b>'+totalPecas(ops).toLocaleString('pt-BR')+'</b></td></tr>'+
+      '<tr><td>Contador de lotes</td><td>'+seq+'</td></tr>'+
+      '<tr><td>Problemas no arquivo</td><td>'+(problemas.length?'<span class="er">'+problemas.join(', ')+'</span>':'<span class="ok">nenhum</span>')+'</td></tr></table>';
+    log('Backup lido: '+ops.length+' OPs, '+totalPecas(ops)+' peças, contador '+seq+'.', problemas.length?'wa':'ok');
+    $('c-acao').style.display='block';
+    $('btn-migrar').disabled = problemas.length>0;
+    $('btn-conferir').disabled = false;
+  }catch(e){ $('resumo').innerHTML='<span class="er">'+e.message+'</span>'; log('Erro ao ler o backup: '+e.message,'er'); }
+};
+
+$('btn-migrar').onclick = async ()=>{
+  $('btn-migrar').disabled=true; $('btn-conferir').disabled=true;
+  try{
+    log('Migrando '+ops.length+' OPs…');
+    const TAM=400; let gravadas=0;
+    for(let i=0;i<ops.length;i+=TAM){
+      const lote=writeBatch(db);
+      ops.slice(i,i+TAM).forEach(o=>{
+        lote.set(doc(db,'ordens',o.id), Object.assign({}, o, {
+          _v:1, _excluida:false, _por:usuario, _atualizadoEm:serverTimestamp()
+        }));
+      });
+      await lote.commit();
+      gravadas+=Math.min(TAM, ops.length-i);
+      log('  '+gravadas+' / '+ops.length+' gravadas');
+    }
+    const lb=writeBatch(db);
+    lb.set(doc(db,'contadores','lote'), {valor:parseInt(seq)||0, _atualizadoEm:serverTimestamp(), _por:usuario});
+    lb.set(doc(db,'migracoes','ordens_'+Date.now()), {
+      origem:backup.data||null, totalOPs:ops.length, totalPecas:totalPecas(ops), contador:seq, por:usuario, em:serverTimestamp()
+    });
+    await lb.commit();
+    log('Migração concluída. Rodando a conferência automática…','ok');
+    await conferir();
+  }catch(e){ log('ERRO na migração: '+e.message,'er'); $('resultado').innerHTML='<div class="big er">Erro na migração: '+e.message+'</div>'; }
+  $('btn-migrar').disabled=false; $('btn-conferir').disabled=false;
+};
+
+async function conferir(){
+  log('Lendo as OPs do Firebase de teste…');
+  const snap=await getDocs(collection(db,'ordens'));
+  const destino=snap.docs.map(d=>Object.assign({id:d.id}, d.data()));
+  const c=comparar(ops, destino);
+  const cont=await getDoc(doc(db,'contadores','lote'));
+  const contOk = cont.exists() && cont.data().valor===(parseInt(seq)||0);
+  const pecasDest = totalPecas(destino.map(limparMeta));
+  const pecasOrig = totalPecas(ops);
+  const tudoOk = !c.faltando.length && !c.diferentes.length && !c.extras.length && contOk && pecasDest===pecasOrig && destino.length===ops.length;
+  const linhas=[
+    ['OPs na origem', ops.length, ''],
+    ['OPs no Firebase de teste', destino.length, destino.length===ops.length?'ok':'er'],
+    ['Faltando no Firebase', c.faltando.length, c.faltando.length?'er':'ok'],
+    ['Com conteúdo diferente', c.diferentes.length, c.diferentes.length?'er':'ok'],
+    ['Extras (só no Firebase)', c.extras.length, c.extras.length?'wa':'ok'],
+    ['Peças (origem × Firebase)', pecasOrig.toLocaleString('pt-BR')+' × '+pecasDest.toLocaleString('pt-BR'), pecasOrig===pecasDest?'ok':'er'],
+    ['Contador de lotes', cont.exists()?cont.data().valor:'ausente', contOk?'ok':'er']
+  ];
+  $('resultado').innerHTML='<table style="margin-top:12px"><tr><th>Verificação</th><th>Resultado</th></tr>'+
+    linhas.map(l=>'<tr><td>'+l[0]+'</td><td class="'+l[2]+'">'+l[1]+'</td></tr>').join('')+'</table>'+
+    '<div class="big '+(tudoOk?'ok':'er')+'">'+(tudoOk?'✅ CONFERÊNCIA OK — todas as OPs idênticas à origem.':'❌ DIVERGÊNCIAS ENCONTRADAS — não avance. Me envie o registro abaixo.')+'</div>';
+  c.faltando.slice(0,20).forEach(o=>log('FALTANDO: '+o.cod,'er'));
+  c.diferentes.slice(0,20).forEach(o=>log('DIFERENTE: '+o.cod,'er'));
+  c.extras.slice(0,20).forEach(o=>log('EXTRA: '+(o.cod||o.id),'wa'));
+  log(tudoOk?'Conferência OK.':'Conferência com divergências.', tudoOk?'ok':'er');
+}
+$('btn-conferir').onclick = async ()=>{ try{ await conferir(); }catch(e){ log('ERRO na conferência: '+e.message,'er'); } };
+</script>
+</body>
+</html>

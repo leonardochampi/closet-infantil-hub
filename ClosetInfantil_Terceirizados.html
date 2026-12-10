@@ -404,8 +404,10 @@ function findServPorTipo(servicos, tipoPeca, etapaId){
   const servs = servicos.filter(s=>s.etapa_id===etapaId);
   if(!servs.length) return null;
   const map = {body:['body'],calca:['calça','calca'],bermuda:['bermudinha','bermuda','shorts'],
-    romper:['romper'],ciclista:['ciclista'],conjunto:['conjunto']};
-  const descs = map[tipoPeca]||[];
+    romper:['romper'],ciclista:['ciclista'],bandana:['bandana'],conjunto:['conjunto']};
+  // Na etapa do botão, o serviço pode se chamar "Romper com botão", "Bandana com botão" etc.
+  const base = map[tipoPeca]||[];
+  const descs = etapaId==='bot' ? base.flatMap(x=>[x+' com botão',x+' com botao']).concat(base) : base;
   for(const d of descs){
     const m = servs.find(s=>(s.desc||'').toLowerCase()===d);
     if(m) return m;
@@ -655,7 +657,7 @@ function calcularFechamento(tercIdx, mesAno){
       if(op.op_vinculada && (etapa.id==='rev'||etapa.id==='conf')){
         const opVinc = ordens.find(x=>x.cod===op.op_vinculada);
         // Só ignorar se a OP vinculada for realmente a principal (body/romper)
-        if(opVinc&&(opVinc.tipo_peca==='body'||opVinc.tipo_peca==='romper'||opVinc.tipo_peca==='ciclista')){
+        if(opVinc&&(opVinc.tipo_peca==='body'||opVinc.tipo_peca==='romper'||(opVinc.tipo_peca==='ciclista'||opVinc.tipo_peca==='bandana'))){
           const etapaVinc = opVinc.etapas?.find(e=>e.id===etapa.id);
           if(etapaVinc && etapaVinc.fornecedor && nomeMatch(etapaVinc.fornecedor, t.nome)){
             return; // OP principal já cobre a embalagem
@@ -685,7 +687,7 @@ function calcularFechamento(tercIdx, mesAno){
         if(t>0) total = t;
       } else if(etapa.tipo==='costura'){
         const ehConj = (op.tipo_peca||'conjunto')==='conjunto';
-        const ehSup  = op.tipo_peca==='body'||op.tipo_peca==='romper'||op.tipo_peca==='ciclista';
+        const ehSup  = op.tipo_peca==='body'||op.tipo_peca==='romper'||(op.tipo_peca==='ciclista'||op.tipo_peca==='bandana');
         if(ehConj){
           // Se há retornos parciais marcados por peça neste mês, usar eles (permite
           // costureira entregar body e calça em meses/momentos diferentes)
@@ -1308,7 +1310,7 @@ function calcularAProduzirTerc(tercIdx, mesAno){
       if(op.op_vinculada&&(etapa.id==='rev'||etapa.id==='conf')){
         const opVinc=ordens.find(x=>x.cod===op.op_vinculada);
         // Só ignorar se a OP vinculada for realmente a principal (body/romper)
-        if(opVinc&&(opVinc.tipo_peca==='body'||opVinc.tipo_peca==='romper'||opVinc.tipo_peca==='ciclista')){
+        if(opVinc&&(opVinc.tipo_peca==='body'||opVinc.tipo_peca==='romper'||(opVinc.tipo_peca==='ciclista'||opVinc.tipo_peca==='bandana'))){
           const ev=opVinc.etapas?.find(e=>e.id===etapa.id);if(ev&&ev.fornecedor&&nomeMatch(ev.fornecedor,t.nome))return;
         }
       }
@@ -1619,7 +1621,7 @@ function renderPorOrdem(){
     if(e.tipo==='estamparia'){const t2=tams.reduce((s,t)=>s+(parseInt(ck['est_'+t])||0),0);if(t2>0)total=t2;}
     else if(e.tipo==='costura'){
       const ehC=(op.tipo_peca||'conjunto')==='conjunto';
-      const ehS=op.tipo_peca==='body'||op.tipo_peca==='romper'||op.tipo_peca==='ciclista';
+      const ehS=op.tipo_peca==='body'||op.tipo_peca==='romper'||(op.tipo_peca==='ciclista'||op.tipo_peca==='bandana');
       const tb=tams.reduce((s,t)=>s+(parseInt(ck['body_'+t])||0),0);
       const ts=tams.reduce((s,t)=>s+(parseInt(ck['short_'+t])||0),0);
       if(ehC){const cj=tams.reduce((s,t)=>s+Math.min(parseInt(ck['body_'+t])||0,parseInt(ck['short_'+t])||0),0);if(tb||ts)total=cj;}

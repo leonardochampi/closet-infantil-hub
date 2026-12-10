@@ -554,7 +554,7 @@ function totalGrade(grade){
 }
 function ehConjunto(o){ return (o.tipo_peca||'conjunto')==='conjunto'; }
 function ehRomper(o){ return o.tipo_peca==='romper'; }
-function ehSuperior(o){ return o.tipo_peca==='body'||o.tipo_peca==='romper'||o.tipo_peca==='ciclista'; }
+function ehSuperior(o){ return o.tipo_peca==='body'||o.tipo_peca==='romper'||(o.tipo_peca==='ciclista'||o.tipo_peca==='bandana'); }
 function ehInferior(o){ return o.tipo_peca==='calca'||o.tipo_peca==='bermuda'; }
 
 // Ao digitar a quantidade que saiu da Costura, preenche automaticamente o campo
@@ -939,7 +939,7 @@ function renderCkCostura(ei){
   const tipo = o.tipo_peca||'conjunto';
   const conj   = tipo==='conjunto';
   const romper = tipo==='romper';
-  const sup    = tipo==='body'||tipo==='romper'||tipo==='ciclista';
+  const sup    = tipo==='body'||tipo==='romper'||(tipo==='ciclista'||tipo==='bandana');
   const inf    = tipo==='calca'||tipo==='bermuda';
 
   const refTam = t => o.grade[t]||0;
@@ -977,8 +977,8 @@ function renderCkCostura(ei){
   const totSbB = totB-totCj;
   const totSbS = totS-totCj;
 
-  const tipoKey  = (tipo==='body'||tipo==='romper'||tipo==='ciclista') ? 'superior' : (tipo==='calca'||tipo==='bermuda') ? 'inferior' : 'conjunto';
-  const labelCos = tipo==='romper' ? '✓ Romper costurado' : tipo==='ciclista' ? '✓ Ciclista costurado' : tipo==='body' ? '✓ Body costurado' : '✓ Body costurado';
+  const tipoKey  = (tipo==='body'||tipo==='romper'||(tipo==='ciclista'||tipo==='bandana')) ? 'superior' : (tipo==='calca'||tipo==='bermuda') ? 'inferior' : 'conjunto';
+  const labelCos = tipo==='romper' ? '✓ Romper costurado' : tipo==='ciclista' ? '✓ Ciclista costurado' : tipo==='bandana' ? '✓ Bandana costurada' : tipo==='body' ? '✓ Body costurado' : '✓ Body costurado';
   const heads = {
     conjunto: `<th class="th-tam">Tam.</th><th class="th-ref">Cortado</th><th class="th-body">✓ Body</th><th class="th-short">✓ Calça/Bermuda</th><th style="background:var(--gn2);color:var(--gn);font-size:9px">Conjuntos</th><th style="background:#FEF3C7;color:var(--am);font-size:9px">Sobra Body</th><th style="background:#FEF3C7;color:var(--am);font-size:9px">Sobra Calça</th>`,
     superior: `<th class="th-tam">Tam.</th><th class="th-ref">Cortado</th><th class="th-body">${labelCos}</th>`,
@@ -1017,6 +1017,8 @@ function renderCkFriso(ei){
   </div>`;
 }
 
+// Rótulo da coluna de botão conforme a peça
+function _rotuloBotao(o){ return o.tipo_peca==='romper' ? 'Romper com botão' : o.tipo_peca==='bandana' ? 'Bandana com botão' : 'Body com botão'; }
 function renderCkBotao(ei){
   // Botão só vai no body — sempre uma única coluna de body, independente do tipo
   const o = ordens[ordemAtiva];
@@ -1036,7 +1038,7 @@ function renderCkBotao(ei){
     <thead><tr>
       <th class="th-tam">Tam.</th>
       <th class="th-ref">Saiu da costura</th>
-      <th class="th-body">✓ Body com botão</th>
+      <th class="th-body">✓ ${_rotuloBotao(o)}</th>
     </tr></thead>
     <tbody>${rows}</tbody>
     <tfoot><tr class="ck-total-row">
@@ -1059,7 +1061,7 @@ function renderCkRevisao(ei){
   const conj = tipo==='conjunto'
     || (opPrincipal && (opPrincipal.tipo_peca==='body'||opPrincipal.tipo_peca==='superior'))
     || !!(opSecundaria);
-  const sup    = !conj && (tipo==='body'||tipo==='romper'||tipo==='ciclista');
+  const sup    = !conj && (tipo==='body'||tipo==='romper'||(tipo==='ciclista'||tipo==='bandana'));
   const inf    = !conj && (tipo==='calca'||tipo==='bermuda');
 
   const rows = tams.map(t => {
@@ -1552,6 +1554,7 @@ function renderForm(){
             <option value="bermuda"  ${o.tipo_peca==='bermuda'?'selected':''}>Bermudinha</option>
             <option value="romper"   ${o.tipo_peca==='romper'?'selected':''}>Romper</option>
             <option value="ciclista" ${o.tipo_peca==='ciclista'?'selected':''}>Ciclista</option>
+            <option value="bandana"  ${o.tipo_peca==='bandana'?'selected':''}>Bandana</option>
           </select>
         </div>
       </div>
@@ -1729,7 +1732,7 @@ function prepararImpressao(){
   const total = totalGrade(o.grade);
   const hoje = new Date().toLocaleDateString('pt-BR');
   const conj = ehConjunto(o);
-  const tipoPecaLabel = {conjunto:'Conjunto',body:'Body',calca:'Calça',bermuda:'Bermudinha',romper:'Romper',ciclista:'Ciclista'}[o.tipo_peca]||o.tipo_peca||'—';
+  const tipoPecaLabel = {conjunto:'Conjunto',body:'Body',calca:'Calça',bermuda:'Bermudinha',romper:'Romper',ciclista:'Ciclista',bandana:'Bandana'}[o.tipo_peca]||o.tipo_peca||'—';
 
   function stBox(e, s){ return `<div class="pr-st-box" style="${e.status===s?'background:#4A3524;':''}">&nbsp;</div>`; }
   function stBoxAm(e, s){ return `<div class="pr-st-box" style="${e.status===s?'background:#B07D00;border-color:#B07D00;':''}"> </div>`; }
@@ -1755,8 +1758,8 @@ function prepararImpressao(){
         const tb=tams.reduce((s,t)=>s+(ck[`body_${t}`]||0),0), ts=tams.reduce((s,t)=>s+(ck[`short_${t}`]||0),0);
         foot=`<td class="td-tam">Total</td><td>${tb||''}</td><td>${ts||''}</td>`;
       } else {
-        const ehSup = o.tipo_peca==='body'||o.tipo_peca==='romper'||o.tipo_peca==='ciclista';
-        const labelCos = o.tipo_peca==='romper' ? '✓ Costurado' : o.tipo_peca==='ciclista' ? '✓ Costurado' : o.tipo_peca==='body' ? '✓ Costurado' : '✓ Costurado';
+        const ehSup = o.tipo_peca==='body'||o.tipo_peca==='romper'||(o.tipo_peca==='ciclista'||o.tipo_peca==='bandana');
+        const labelCos = o.tipo_peca==='romper' ? '✓ Costurado' : (o.tipo_peca==='ciclista'||o.tipo_peca==='bandana') ? '✓ Costurado' : o.tipo_peca==='body' ? '✓ Costurado' : '✓ Costurado';
         const ckKey = ehSup ? (t=>`body_${t}`) : (t=>`short_${t}`);
         head=`<th class="th-tam">Tam.</th><th class="th-check">${labelCos}</th>`;
         rows=tams.map(t=>`<tr><td class="td-tam">${t}</td><td>${ck[ckKey(t)]||''}</td></tr>`).join('');
@@ -1787,7 +1790,7 @@ function prepararImpressao(){
       </div>`;
       return `<table class="pr-ck-table"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody><tfoot><tr class="total-row">${foot}</tr></tfoot></table>${extraConf}`;
     } else if(tipo==='botao'){
-      head=`<th class="th-tam">Tam.</th><th class="th-ref">Saiu da costura</th><th class="th-body">✓ Body com botão</th>`;
+      head=`<th class="th-tam">Tam.</th><th class="th-ref">Saiu da costura</th><th class="th-body">✓ ${_rotuloBotao(o)}</th>`;
       rows=tams.map(t=>`<tr><td class="td-tam">${t}</td><td>${ck[`scos_${t}`]||''}</td><td>${ck[`botb_${t}`]||''}</td></tr>`).join('');
       const tsc=tams.reduce((s,t)=>s+(ck[`scos_${t}`]||0),0), tb=tams.reduce((s,t)=>s+(ck[`botb_${t}`]||0),0);
       foot=`<td class="td-tam">Total</td><td>${tsc||''}</td><td>${tb||''}</td>`;

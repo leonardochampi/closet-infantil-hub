@@ -924,11 +924,163 @@ setCh('shopee', document.querySelector('.ch-tab.on'));
   <script>
     if('serviceWorker' in navigator){
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js')
+        navigator.serviceWorker.register('sw.js',{updateViaCache:'none'})
           .then(r=>console.log('SW registrado'))
           .catch(e=>console.log('SW erro:',e));
       });
     }
   </script>
+<!-- ── ATUALIZAÇÃO AUTOMÁTICA DO HUB ─────────────────────────────────────────────
+     1) Dados: ao abrir, a nuvem (Firebase) manda. A tela só libera edição depois
+        que a primeira leitura de cada dado chega; se a cópia guardada no navegador
+        estava velha, a página recarrega uma vez já com os dados certos.
+     2) Código: quando uma versão nova é publicada no GitHub, a tela percebe ao
+        voltar para ela (ou a cada 5 min) e se atualiza sozinha.
+     Mesmo bloco em todas as telas. ───────────────────────────────────────────── -->
+<script>
+(function(){
+  'use strict';
+  var COR_FUNDO = '#FAEFDA', COR_TEXTO = '#4A3524';
+
+  function aviso(id, texto, botao){
+    var el = document.getElementById(id);
+    if(!el){
+      el = document.createElement('div');
+      el.id = id;
+      el.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:100000;'+
+        'background:'+COR_TEXTO+';color:'+COR_FUNDO+';padding:10px 14px;border-radius:10px;'+
+        'font:600 14px/1.3 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.25);'+
+        'display:flex;gap:10px;align-items:center;max-width:92vw';
+      document.body.appendChild(el);
+    }
+    el.innerHTML = '';
+    var s = document.createElement('span'); s.textContent = texto; el.appendChild(s);
+    if(botao){
+      var b = document.createElement('button');
+      b.textContent = botao.texto;
+      b.style.cssText = 'background:'+COR_FUNDO+';color:'+COR_TEXTO+';border:0;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer';
+      b.onclick = botao.acao; el.appendChild(b);
+    }
+    return el;
+  }
+  function tirar(id){ var el=document.getElementById(id); if(el) el.remove(); }
+
+  // ── 1) DADOS: a nuvem manda ao abrir ──────────────────────────────────────────
+  var temSync = (typeof _fsKeys!=='undefined') && (typeof window._onFirebaseReady==='function');
+  if(temSync){
+    var FLAG = 'ci_hub_recarregou_dados';
+    // Chaves que a própria tela já mescla com segurança por ID (não mexer nelas aqui)
+    var mesclaPorId = [];
+    try{ if(typeof _sync!=='undefined' && _sync) mesclaPorId = Object.keys(_sync); }catch(e){}
+    if(typeof _executarMerge==='function') mesclaPorId.push('ci_ordens_producao');
+
+    var chaves = _fsKeys.slice(), vistos = {}, mudou = false, liberado = false;
+
+    var capa = null;
+    if(navigator.onLine){
+      capa = document.createElement('div');
+      capa.id = 'ci-capa-sync';
+      capa.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(250,239,218,.92);'+
+        'display:flex;align-items:center;justify-content:center;font:600 16px system-ui,sans-serif;color:'+COR_TEXTO;
+      capa.textContent = '☁️ Carregando os dados mais recentes...';
+      document.body.appendChild(capa);
+    }
+    function liberar(msg){
+      if(liberado) return; liberado = true;
+      clearTimeout(limite);
+      if(capa){ capa.remove(); capa = null; }
+      if(msg){
+        aviso('ci-aviso-sync', msg, {texto:'Tentar de novo', acao:function(){ location.reload(); }});
+      }
+    }
+    var limite = setTimeout(function(){
+      liberar('⚠️ Não consegui confirmar os dados da nuvem. Confira a internet antes de editar.');
+    }, 15000);
+
+    function norm(s){ try{ return JSON.stringify(JSON.parse(s)); }catch(e){ return s; } }
+    function conferirTudo(){
+      if(liberado) return;
+      for(var i=0;i<chaves.length;i++){ if(!vistos[chaves[i]]) return; }
+      if(mudou){
+        var ultima = +(sessionStorage.getItem(FLAG)||0);
+        if(Date.now()-ultima > 60000){
+          sessionStorage.setItem(FLAG, String(Date.now()));
+          if(capa) capa.textContent = '🔄 Atualizando com os dados mais recentes...';
+          location.reload();
+          return;
+        }
+      }
+      liberar();
+    }
+
+    var prontoOriginal = window._onFirebaseReady;
+    window._onFirebaseReady = function(){
+      // Gravações feitas antes da nuvem responder partiram da cópia antiga: descartar.
+      if(!liberado){
+        try{ Object.keys(_fsPendentes).forEach(function(k){ if(mesclaPorId.indexOf(k)<0) delete _fsPendentes[k]; }); }catch(e){}
+      }
+      var ouvirOriginal = window.fsListen;
+      if(typeof ouvirOriginal==='function' && !ouvirOriginal._ciGuarda){
+        var ouvir = function(key, cb){
+          return ouvirOriginal(key, function(value){
+            if(!vistos[key]){
+              vistos[key] = true;
+              if(value!==null && mesclaPorId.indexOf(key)<0){
+                var nuvem = JSON.stringify(value);
+                var local = localStorage.getItem(key);
+                if(local===null || norm(local)!==nuvem){
+                  try{ localStorage.setItem(key, nuvem); }catch(e){}
+                  mudou = true;
+                }
+              }
+              setTimeout(conferirTudo, 0);
+            }
+            cb(value);
+          });
+        };
+        ouvir._ciGuarda = true;
+        window.fsListen = ouvir;
+      }
+      return prontoOriginal.apply(this, arguments);
+    };
+  }
+
+  // ── 2) CÓDIGO: perceber versão nova publicada ─────────────────────────────────
+  var assinatura = null;
+  function lerAssinatura(){
+    return fetch(location.pathname, {method:'HEAD', cache:'no-store'})
+      .then(function(r){ return r.ok ? (r.headers.get('last-modified') || r.headers.get('etag')) : null; })
+      .catch(function(){ return null; });
+  }
+  function gravando(){
+    try{ if(typeof _fsPendentes!=='undefined' && Object.keys(_fsPendentes).length) return true; }catch(e){}
+    try{ if(typeof _mergeBusy!=='undefined' && (_mergeBusy || _opsDirty.size)) return true; }catch(e){}
+    try{ if(typeof _sync!=='undefined'){ for(var k in _sync){ if(_sync[k].busy || _sync[k].dirty.size) return true; } } }catch(e){}
+    return false;
+  }
+  function conferirVersao(podeRecarregarSozinho){
+    if(!assinatura || !navigator.onLine) return;
+    lerAssinatura().then(function(a){
+      if(!a || a===assinatura) return;
+      if(podeRecarregarSozinho && !gravando()){ location.reload(); return; }
+      aviso('ci-aviso-versao', '✨ Há uma versão nova do Hub.', {texto:'Atualizar', acao:function(){
+        if(gravando()){ aviso('ci-aviso-versao','☁️ Salvando... tente em alguns segundos.'); setTimeout(function(){ tirar('ci-aviso-versao'); conferirVersao(false); }, 4000); return; }
+        location.reload();
+      }});
+    });
+  }
+  function atualizarSW(){
+    if('serviceWorker' in navigator){
+      navigator.serviceWorker.getRegistration().then(function(r){ if(r) r.update().catch(function(){}); }).catch(function(){});
+    }
+  }
+  lerAssinatura().then(function(a){ assinatura = a; });
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState==='visible'){ conferirVersao(true); atualizarSW(); }
+  });
+  window.addEventListener('pageshow', function(e){ if(e.persisted) conferirVersao(true); });
+  setInterval(function(){ if(document.visibilityState==='visible') conferirVersao(false); }, 5*60*1000);
+})();
+</script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 // Service Worker - Closet Infantil Hub
 // Versão: incrementar aqui força atualização em todos os dispositivos
-const CACHE_VERSION = 'closet-hub-v12';
-const CACHE_STATIC = 'closet-static-v12';
+const CACHE_VERSION = 'closet-hub-v13';
+const CACHE_STATIC = 'closet-static-v13';
 
 const STATIC_ASSETS = [
   '/closet-infantil-hub/manifest.json',
@@ -36,11 +36,13 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Páginas (HTML): sempre buscar a versão publicada, nunca de cache
-  if(event.request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {
+  // HTMLs: forçar bypass total de cache (nem HTTP cache, nem SW cache)
+  if(url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {
     event.respondWith(
-      fetch(event.request, { cache: 'no-store' })   // ignora o cache HTTP do navegador
-        .catch(() => caches.match(event.request).then(r => r || Response.error()))
+      fetch(event.request, {
+        cache: 'no-store',           // ignora cache HTTP do browser
+        headers: { 'Cache-Control': 'no-cache' }
+      }).catch(() => caches.match(event.request))
     );
     return;
   }

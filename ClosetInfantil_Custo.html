@@ -1137,7 +1137,7 @@ recalc();
   <script>
     if('serviceWorker' in navigator){
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js',{updateViaCache:'none'})
+        navigator.serviceWorker.register('sw.js')
           .then(r=>console.log('SW registrado'))
           .catch(e=>console.log('SW erro:',e));
       });
@@ -1147,7 +1147,14 @@ recalc();
      1) Dados: ao abrir, a nuvem (Firebase) manda. A tela só libera edição depois
         que a primeira leitura de cada dado chega; se a cópia guardada no navegador
         estava velha, a página recarrega uma vez já com os dados certos.
-     2) Código: quando uma versão nova é publicada no GitHub, a tela percebe ao
+     2) Cópia de segurança: antes de trocar a cópia do navegador pela da nuvem, a
+        cópia antiga fica guardada neste aparelho, no IndexedDB (não usa o espaço do
+        localStorage). Por dado: até 3 cópias com alteração não enviada e 1 comum.
+        Se ela tinha alterações que a nuvem nunca confirmou (comparação por conteúdo,
+        sem ligar para a ordem dos itens com id), aparece um aviso com "Baixar cópia".
+        Na tela inicial, "⬇ Cópias deste aparelho" baixa todas as cópias guardadas.
+        Este bloco nunca grava na nuvem: só observa as gravações que a tela já faz.
+     3) Código: quando uma versão nova é publicada no GitHub, a tela percebe ao
         voltar para ela (ou a cada 5 min) e se atualiza sozinha.
      Mesmo bloco em todas as telas. ───────────────────────────────────────────── -->
 <script>
@@ -1155,39 +1162,196 @@ recalc();
   'use strict';
   var COR_FUNDO = '#FAEFDA', COR_TEXTO = '#4A3524';
 
-  function aviso(id, texto, botao){
+  function aviso(id, texto, botoes, noTopo){
+    if(botoes && !Array.isArray(botoes)) botoes = [botoes];
     var el = document.getElementById(id);
     if(!el){
       el = document.createElement('div');
       el.id = id;
-      el.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:100000;'+
+      el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);z-index:100001;'+
+        (noTopo ? 'top:12px;' : 'bottom:16px;')+
         'background:'+COR_TEXTO+';color:'+COR_FUNDO+';padding:10px 14px;border-radius:10px;'+
         'font:600 14px/1.3 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.25);'+
-        'display:flex;gap:10px;align-items:center;max-width:92vw';
+        'display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:92vw';
       document.body.appendChild(el);
     }
     el.innerHTML = '';
     var s = document.createElement('span'); s.textContent = texto; el.appendChild(s);
-    if(botao){
+    (botoes||[]).forEach(function(botao){
       var b = document.createElement('button');
       b.textContent = botao.texto;
       b.style.cssText = 'background:'+COR_FUNDO+';color:'+COR_TEXTO+';border:0;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer';
       b.onclick = botao.acao; el.appendChild(b);
-    }
+    });
     return el;
   }
   function tirar(id){ var el=document.getElementById(id); if(el) el.remove(); }
 
+  // ── CÓPIAS DE SEGURANÇA NESTE APARELHO ────────────────────────────────────────
+  var NOMES = { ci_ordens_producao:'Ordens de produção', ci_lote_seq:'Sequencial de lotes',
+    ci_terceirizados:'Terceirizados', ci_fechamentos:'Fechamentos', ci_custo_historico:'Histórico de custos',
+    ci_base_produtos:'Precificação', closet_friso_v3:'Friso' };
+  function nome(k){ return NOMES[k] || k; }
+  var BANCO = 'ci_hub_copias', LOJA = 'copias';
+  var MAX_NAO_ENVIADAS = 3, MAX_OUTRAS = 1, MAX_DIAS = 60;
+  var AVISO_COPIAS = 'ci_copias_aviso', CONHECIDA = 'ci_nuvem_conhecida';
+
+  // Impressão do conteúdo que ignora a ordem das chaves e das listas com id
+  function canon(v){
+    if(v===null || typeof v!=='object') return JSON.stringify(v);
+    if(Array.isArray(v)){
+      var itens = v.map(canon);
+      var comId = v.length && v.every(function(x){ return x && typeof x==='object' && !Array.isArray(x) && x.id!=null; });
+      if(comId){
+        itens = v.map(function(x,i){ return [String(x.id), itens[i]]; })
+          .sort(function(a,b){ return a[0]<b[0]?-1:a[0]>b[0]?1:(a[1]<b[1]?-1:a[1]>b[1]?1:0); })
+          .map(function(p){ return p[1]; });
+      }
+      return '['+itens.join(',')+']';
+    }
+    return '{'+Object.keys(v).sort().filter(function(k){ return v[k]!==undefined; })
+      .map(function(k){ return JSON.stringify(k)+':'+canon(v[k]); }).join(',')+'}';
+  }
+  function hash(str){
+    var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for(var i=0;i<str.length;i++){ var c=str.charCodeAt(i); h1=Math.imul(h1^c,2654435761); h2=Math.imul(h2^c,1597334677); }
+    h1 = Math.imul(h1^(h1>>>16),2246822507) ^ Math.imul(h2^(h2>>>13),3266489909);
+    h2 = Math.imul(h2^(h2>>>16),2246822507) ^ Math.imul(h1^(h1>>>13),3266489909);
+    return (h2>>>0).toString(36)+'.'+(h1>>>0).toString(36)+'.'+str.length;
+  }
+  function impressao(valor){ return hash(canon(valor)); }
+  function impressaoTexto(txt){ try{ return impressao(JSON.parse(txt)); }catch(e){ return hash(String(txt)); } }
+
+  function lerJSON(k, padrao){ try{ var v = JSON.parse(localStorage.getItem(k)||'null'); return v==null ? padrao : v; }catch(e){ return padrao; } }
+  function marcarConhecida(k, h){
+    var m = lerJSON(CONHECIDA, {}); if(m[k]===h) return;
+    m[k] = h; try{ localStorage.setItem(CONHECIDA, JSON.stringify(m)); }catch(e){}
+  }
+
+  function abrirBanco(){
+    return new Promise(function(ok, erro){
+      if(!window.indexedDB){ erro(new Error('sem banco')); return; }
+      var r;
+      try{ r = indexedDB.open(BANCO, 1); }catch(e){ erro(e); return; }
+      r.onupgradeneeded = function(){
+        var db = r.result;
+        if(!db.objectStoreNames.contains(LOJA)){
+          var s = db.createObjectStore(LOJA, {keyPath:'id', autoIncrement:true});
+          s.createIndex('chave', 'chave');
+        }
+      };
+      r.onsuccess = function(){ ok(r.result); };
+      r.onerror = function(){ erro(r.error); };
+      r.onblocked = function(){ erro(new Error('banco bloqueado')); };
+    });
+  }
+  function guardarCopia(chave, texto, naoEnviada){
+    var reg = { chave:chave, quando:Date.now(), tela:(location.pathname.split('/').pop()||'index.html'),
+                naoEnviada:!!naoEnviada, valor:texto };
+    return abrirBanco().then(function(db){
+      return new Promise(function(ok, erro){
+        var tx = db.transaction(LOJA, 'readwrite'), s = tx.objectStore(LOJA);
+        s.add(reg);
+        var req = s.index('chave').getAll(chave);
+        req.onsuccess = function(){
+          var lista = (req.result||[]).sort(function(a,b){ return b.quando-a.quando; });
+          var nE = 0, outras = 0, velho = Date.now()-MAX_DIAS*864e5;
+          lista.forEach(function(c, i){
+            var manter = c.naoEnviada ? (++nE <= MAX_NAO_ENVIADAS) : (++outras <= MAX_OUTRAS);
+            if(i>0 && c.quando<velho) manter = false;
+            if(!manter) s.delete(c.id);
+          });
+        };
+        tx.oncomplete = function(){ db.close(); ok(true); };
+        tx.onerror = tx.onabort = function(){ db.close(); erro(tx.error); };
+      });
+    }).catch(function(){
+      // Sem banco do navegador (ou sem espaço nele): segue sem cópia. Nunca usa o
+      // espaço do localStorage, para não atrapalhar as gravações do Hub.
+      return false;
+    });
+  }
+  function lerCopias(){
+    return abrirBanco().then(function(db){
+      return new Promise(function(ok){
+        var tx = db.transaction(LOJA, 'readonly'), req = tx.objectStore(LOJA).getAll();
+        req.onsuccess = function(){ ok(req.result||[]); };
+        req.onerror = function(){ ok([]); };
+        tx.oncomplete = function(){ db.close(); };
+      });
+    }).catch(function(){ return []; });
+  }
+  function baixarCopias(soNaoEnviadas){
+    return lerCopias().then(function(lista){
+      if(soNaoEnviadas) lista = lista.filter(function(c){ return c.naoEnviada; });
+      lista.sort(function(a,b){ return b.quando-a.quando; });
+      if(!lista.length){
+        aviso('ci-aviso-copias-vazio', 'Não há cópias guardadas neste aparelho.');
+        setTimeout(function(){ tirar('ci-aviso-copias-vazio'); }, 4000);
+        return false;
+      }
+      var arquivo = {
+        tipo: 'Cópias guardadas neste aparelho pelo Hub Closet Infantil',
+        explicacao: 'Cada cópia é como os dados estavam neste navegador logo antes de serem trocados pelos dados da nuvem. "naoChegouNaNuvem: true" quer dizer que tinha alteração feita aqui que a nuvem não recebeu.',
+        geradoEm: new Date().toISOString(),
+        aparelho: navigator.userAgent,
+        copias: lista.map(function(c){
+          var dados; try{ dados = JSON.parse(c.valor); }catch(e){ dados = c.valor; }
+          return { modulo:nome(c.chave), chave:c.chave, guardadaEm:new Date(c.quando).toLocaleString('pt-BR'),
+                   naoChegouNaNuvem:!!c.naoEnviada, tela:c.tela, dados:dados };
+        })
+      };
+      var blob = new Blob([JSON.stringify(arquivo, null, 2)], {type:'application/json'});
+      var url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url;
+      a.download = 'ClosetInfantil_copias_deste_aparelho_'+new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')+'.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function(){ URL.revokeObjectURL(url); }, 10000);
+      return true;
+    });
+  }
+  window.ciBaixarCopias = baixarCopias;
+
+  function registrarAvisoCopia(chave){
+    var l = lerJSON(AVISO_COPIAS, []);
+    if(l.indexOf(chave)<0) l.push(chave);
+    try{ localStorage.setItem(AVISO_COPIAS, JSON.stringify(l)); }catch(e){}
+  }
+  function mostrarAvisoCopias(){
+    var l = lerJSON(AVISO_COPIAS, []);
+    if(!l.length) return;
+    var fechar = function(){ try{ localStorage.removeItem(AVISO_COPIAS); }catch(e){} tirar('ci-aviso-copias'); };
+    aviso('ci-aviso-copias', '⚠️ Este aparelho tinha alterações em '+l.map(nome).join(', ')+
+      ' que não chegaram à nuvem. Guardei uma cópia antes de atualizar.',
+      [ {texto:'Baixar cópia', acao:function(){ baixarCopias(true).then(fechar); }},
+        {texto:'Fechar', acao:fechar} ], true);
+  }
+  function botaoNaTelaInicial(){
+    var bt = document.querySelector('button[onclick="salvarBackup()"]');
+    if(!bt || document.getElementById('ci-bt-copias')) return;
+    var b = document.createElement('button');
+    b.id = 'ci-bt-copias';
+    b.style.cssText = bt.style.cssText + ';background:transparent;color:var(--pa);border:1.5px solid var(--fe2);';
+    b.textContent = '⬇ Cópias deste aparelho';
+    b.title = 'Baixa as cópias que o Hub guardou neste aparelho antes de trocar pelos dados da nuvem';
+    b.onclick = function(){ baixarCopias(false); };
+    bt.parentNode.insertBefore(b, bt.nextSibling);
+  }
+
   // ── 1) DADOS: a nuvem manda ao abrir ──────────────────────────────────────────
   var temSync = (typeof _fsKeys!=='undefined') && (typeof window._onFirebaseReady==='function');
   if(temSync){
+    botaoNaTelaInicial();
+    mostrarAvisoCopias();
+
     var FLAG = 'ci_hub_recarregou_dados';
     // Chaves que a própria tela já mescla com segurança por ID (não mexer nelas aqui)
     var mesclaPorId = [];
     try{ if(typeof _sync!=='undefined' && _sync) mesclaPorId = Object.keys(_sync); }catch(e){}
     if(typeof _executarMerge==='function') mesclaPorId.push('ci_ordens_producao');
 
-    var chaves = _fsKeys.slice(), vistos = {}, mudou = false, liberado = false;
+    var chaves = _fsKeys.slice(), vistos = {}, mudou = false, liberado = false, recarregando = false;
+    var salvando = [], emEnvio = {};
 
     var capa = null;
     if(navigator.onLine){
@@ -1211,20 +1375,57 @@ recalc();
     }, 15000);
 
     function norm(s){ try{ return JSON.stringify(JSON.parse(s)); }catch(e){ return s; } }
+    function esperarCopias(){
+      return Promise.race([ Promise.all(salvando).catch(function(){}), new Promise(function(r){ setTimeout(r, 4000); }) ]);
+    }
     function conferirTudo(){
-      if(liberado) return;
+      if(liberado || recarregando) return;
       for(var i=0;i<chaves.length;i++){ if(!vistos[chaves[i]]) return; }
       if(mudou){
         var ultima = +(sessionStorage.getItem(FLAG)||0);
         if(Date.now()-ultima > 60000){
+          recarregando = true;
           sessionStorage.setItem(FLAG, String(Date.now()));
           if(capa) capa.textContent = '🔄 Atualizando com os dados mais recentes...';
-          location.reload();
+          esperarCopias().then(function(){ location.reload(); });
           return;
         }
       }
-      liberar();
+      esperarCopias().then(function(){ liberar(); });
     }
+
+    // Antes de a cópia do navegador ser trocada pela da nuvem, guarda a antiga
+    function protegerCopiaLocal(key, value){
+      var local = localStorage.getItem(key);
+      if(local===null || value===null) return;
+      if(norm(local)===JSON.stringify(value)) return;
+      var hLocal = impressaoTexto(local);
+      if(hLocal===impressao(value)) return;          // só mudou a ordem
+      var conhecida = lerJSON(CONHECIDA, {})[key];
+      var naoEnviada = !!conhecida && conhecida!==hLocal;
+      salvando.push(guardarCopia(key, local, naoEnviada));
+      if(naoEnviada){ registrarAvisoCopia(key); if(liberado || mesclaPorId.indexOf(key)>=0) mostrarAvisoCopias(); }
+    }
+
+    // Anota o que a nuvem tem de cada dado (calculado com folga, para não travar a tela)
+    var aAnotar = {};
+    function anotarNuvem(key, value, confirmado){
+      var p = aAnotar[key];
+      if(p) clearTimeout(p.t);
+      aAnotar[key] = { v:value, c:confirmado, t:setTimeout(function(){ gravarAnotacao(key); }, 1500) };
+    }
+    function gravarAnotacao(key){
+      var p = aAnotar[key]; if(!p) return;
+      clearTimeout(p.t); delete aAnotar[key];
+      try{
+        var h = impressao(p.v);
+        // "eco" de um envio que a nuvem ainda não confirmou não conta
+        if(p.c || !(emEnvio[key] && emEnvio[key][h])) marcarConhecida(key, h);
+      }catch(e){}
+    }
+    function gravarAnotacoes(){ Object.keys(aAnotar).forEach(gravarAnotacao); }
+    window.addEventListener('pagehide', gravarAnotacoes);
+    document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden') gravarAnotacoes(); });
 
     var prontoOriginal = window._onFirebaseReady;
     window._onFirebaseReady = function(){
@@ -1232,22 +1433,53 @@ recalc();
       if(!liberado){
         try{ Object.keys(_fsPendentes).forEach(function(k){ if(mesclaPorId.indexOf(k)<0) delete _fsPendentes[k]; }); }catch(e){}
       }
+      // Registrar o que a nuvem confirmou ter recebido deste aparelho
+      var setOriginal = window.fsSet;
+      if(typeof setOriginal==='function' && !setOriginal._ciGuarda){
+        var novoSet = function(key, value){
+          var h = null; try{ h = impressao(value); }catch(e){}   // só para reconhecer o "eco" local deste envio
+          if(h){ emEnvio[key] = emEnvio[key]||{}; emEnvio[key][h] = (emEnvio[key][h]||0)+1; }
+          var fim = function(){ if(h && emEnvio[key] && emEnvio[key][h] && --emEnvio[key][h]<=0) delete emEnvio[key][h]; };
+          return Promise.resolve(setOriginal.apply(this, arguments)).then(
+            function(r){ if(h) anotarNuvem(key, value, true); fim(); return r; },
+            function(e){ fim(); throw e; });
+        };
+        novoSet._ciGuarda = true; window.fsSet = novoSet;
+      }
+      [['fsMergeOps', function(){ return 'ci_ordens_producao'; }], ['fsMerge', function(a){ return a[0]; }]].forEach(function(par){
+        var orig = window[par[0]];
+        if(typeof orig!=='function' || orig._ciGuarda) return;
+        var envolvida = function(){
+          var key = par[1](arguments);
+          return Promise.resolve(orig.apply(this, arguments)).then(function(r){
+            if(r && r.merged!==undefined) anotarNuvem(key, r.merged, true);
+            return r;
+          });
+        };
+        envolvida._ciGuarda = true; window[par[0]] = envolvida;
+      });
+
       var ouvirOriginal = window.fsListen;
       if(typeof ouvirOriginal==='function' && !ouvirOriginal._ciGuarda){
         var ouvir = function(key, cb){
           return ouvirOriginal(key, function(value){
             if(!vistos[key]){
               vistos[key] = true;
-              if(value!==null && mesclaPorId.indexOf(key)<0){
-                var nuvem = JSON.stringify(value);
-                var local = localStorage.getItem(key);
-                if(local===null || norm(local)!==nuvem){
-                  try{ localStorage.setItem(key, nuvem); }catch(e){}
-                  mudou = true;
+              if(value!==null){
+                try{ protegerCopiaLocal(key, value); }catch(e){}
+                try{ marcarConhecida(key, impressao(value)); }catch(e){}
+                if(mesclaPorId.indexOf(key)<0){
+                  var nuvem = JSON.stringify(value);
+                  var local = localStorage.getItem(key);
+                  if(local===null || norm(local)!==nuvem){
+                    try{ localStorage.setItem(key, nuvem); }catch(e){}
+                    mudou = true;
+                  }
                 }
               }
               setTimeout(conferirTudo, 0);
             }
+            if(value!==null) anotarNuvem(key, value, false);
             cb(value);
           });
         };

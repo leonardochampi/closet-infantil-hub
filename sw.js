@@ -1,7 +1,7 @@
 // Service Worker - Closet Infantil Hub
 // Versão: incrementar aqui força atualização em todos os dispositivos
-const CACHE_VERSION = 'closet-hub-v15';
-const CACHE_STATIC = 'closet-static-v15';
+const CACHE_VERSION = 'closet-hub-v16';
+const CACHE_STATIC = 'closet-static-v16';
 
 const STATIC_ASSETS = [
   '/closet-infantil-hub/manifest.json',

@@ -401,6 +401,26 @@ function calcularTotalTerceirizado(tercIdx, mesAno){
   return {linhas:linhasOrdenadas, total:totalLinhas, lancamentos, totalLanc, totalGeral};
 }
 
+
+// Quantidade REALMENTE feita na etapa (o que foi lançado no checklist da OP): estampado, costurado, com botão, embalado.
+// Retorna 0 se nada foi lançado ainda (aí vale a previsão pela grade cortada).
+function qtdFeitaEtapa(etapa, op){
+  try{
+    const ck=etapa.ck||{}, tams=op.grade_tamanhos||[];
+    const S=(p)=>tams.reduce((s,t)=>s+(parseInt(ck[p+t])||0),0);
+    if(etapa.tipo==='estamparia') return S('est_');
+    if(etapa.tipo==='botao') return S('botb_');
+    if(etapa.tipo==='revisao') return S('emb_');
+    if(etapa.tipo==='costura'){
+      const t=op.tipo_peca||'conjunto';
+      if(t==='conjunto'){ const tb=S('body_'), ts=S('short_'); return (tb||ts) ? tams.reduce((s,x)=>s+Math.min(parseInt(ck['body_'+x])||0,parseInt(ck['short_'+x])||0),0) : 0; }
+      if(t==='body'||t==='romper'||t==='ciclista'||t==='bandana') return S('body_');
+      return S('short_');
+    }
+  }catch(e){}
+  return 0;
+}
+
 function calcularAProduzir(tercIdx, mesAno){
   const t = loadTerc()[tercIdx];
   if(!t) return {linhas:[], total:0};
@@ -449,6 +469,7 @@ function calcularAProduzir(tercIdx, mesAno){
         // Friso é cobrado por quilo — usa o peso retornado se já preenchido, senão o enviado
         total = parseFloat(etapa.ck?.peso_retornado)||parseFloat(etapa.ck?.peso_enviado)||0;
       }
+      { const feita=qtdFeitaEtapa(etapa,op); if(feita>0) total=feita; } // já lançado no checklist: vale o feito, não o cortado
       const servicoNome=etapa.servico||'';
       const sMatch=servicos.find(s=>servicoNome&&(s.desc||'').toLowerCase()===servicoNome.toLowerCase());
       const s1=sMatch||findServPorTipo(t.servicos,op.tipo_peca||'conjunto',etapa.id)||(servicos.length===1?servicos[0]:null);

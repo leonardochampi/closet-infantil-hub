@@ -585,7 +585,49 @@ function propagarSaiuCostura(eiCostura, tam){
     atualizarTotalCk(ei2);
   });
   saveOrdens(ordens);
+  if(ehInferior(o) && o.op_vinculada) sincronizarCalcaVinculada();
 }
+
+// ── Calça/Bermudinha vinculada a um Body: a quantidade COSTURADA dela entra na Revisão/Embalagem do Body
+//    (coluna "Saiu da costura → Calça/Shorts"). Só mexe em OP principal ainda não concluída.
+function _costuradoCalca(sec, tam){
+  const et=(sec.etapas||[]).find(e=>e.tipo==='costura');
+  return parseInt(((et&&et.ck)||{})['short_'+tam])||0;
+}
+function sincronizarCalcaVinculada(soAtiva){
+  let mudou=false, ativaMudou=false;
+  const lista = soAtiva ? [ordens[ordemAtiva]] : ordens;
+  lista.forEach(op=>{
+    if(!op || op._excluida || op.concluida) return;
+    const secs = ordens.filter(x=>x && !x._excluida && x.op_vinculada===op.cod && (x.tipo_peca==='calca'||x.tipo_peca==='bermuda'));
+    if(!secs.length) return;
+    const tams=op.grade_tamanhos||[];
+    (op.etapas||[]).forEach((e,ei)=>{
+      if(e.tipo!=='revisao' || e.status==='concluido') return;
+      if(!e.ck) e.ck={};
+      tams.forEach(t=>{
+        const tot=secs.reduce((s,x)=>s+_costuradoCalca(x,t),0);
+        if(!tot) return; // calça ainda sem costura lançada: não apaga o que foi digitado
+        if((parseInt(e.ck['scosb_'+t])||0)!==tot){
+          e.ck['scosb_'+t]=tot; mudou=true;
+          if(op===ordens[ordemAtiva]){
+            ativaMudou=true;
+            const inp=document.getElementById('scosb-'+ei+'-'+t); if(inp) inp.value=tot;
+          }
+        }
+      });
+    });
+    if(op===ordens[ordemAtiva] && ativaMudou){ (op.etapas||[]).forEach((e,ei)=>{ if(e.tipo==='revisao'){ try{ atualizarTotalCk(ei); }catch(x){} } }); }
+  });
+  if(mudou && !soAtiva) saveOrdens(ordens);
+  else if(mudou && soAtiva){ saveOrdens(ordens); }
+  return mudou;
+}
+(function(){
+  setTimeout(()=>{ try{ sincronizarCalcaVinculada(); }catch(e){} }, 3500);
+  setInterval(()=>{ try{ sincronizarCalcaVinculada(); }catch(e){} }, 30000);
+  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) setTimeout(()=>{ try{ sincronizarCalcaVinculada(); }catch(e){} }, 900); });
+})();
 
 // ── NOVA ORDEM ────────────────────────────────────────────────────────────────
 async function novaOrdem(){
@@ -628,6 +670,7 @@ function salvarCampo(campo, val){
   if(ordemAtiva===null) return;
   ordens[ordemAtiva][campo] = val;
   saveOrdens(ordens); renderLista();
+  if(campo==='op_vinculada' || campo==='tipo_peca') setTimeout(()=>{ try{ sincronizarCalcaVinculada(); }catch(e){} },0);
 }
 function salvarGrade(tam, val){
   if(ordemAtiva===null) return;
@@ -1052,6 +1095,7 @@ function renderCkBotao(ei){
 }
 
 function renderCkRevisao(ei){
+  try{ sincronizarCalcaVinculada(true); }catch(e){}
   const o = ordens[ordemAtiva];
   const tams = o.grade_tamanhos||[];
   const ck = o.etapas[ei].ck||{};
@@ -1839,6 +1883,12 @@ function prepararImpressao(){
     }
     } else if(tipo==='revisao'){
       if(o.apenas_vinculo) pre = _tabelaCosturaConsolidada(o, tams);
+      { const sec = ordens.find(x=>x.op_vinculada===o.cod && (x.tipo_peca==='calca'||x.tipo_peca==='bermuda'));
+        if(sec){ const lab = sec.tipo_peca==='bermuda' ? 'Bermudinha/Shorts' : 'Calça';
+          const sb=tams.reduce((s,t)=>s+(parseInt(ck['scos_'+t])||0),0), sc=tams.reduce((s,t)=>s+(parseInt(ck['scosb_'+t])||0),0);
+          pre += `<div class="pr-field-label" style="margin:4px 0 2px">Saiu da costura</div><table class="pr-ck-table" style="margin-bottom:8px"><thead><tr><th class="th-tam">Tam.</th><th class="th-check">Body</th><th class="th-check">${lab} (${sec.cod})</th></tr></thead><tbody>`
+            + tams.map(t=>`<tr><td class="td-tam">${t}</td><td>${ck['scos_'+t]||''}</td><td>${ck['scosb_'+t]||''}</td></tr>`).join('')
+            + `</tbody><tfoot><tr class="total-row"><td class="td-tam">Total</td><td>${sb||''}</td><td>${sc||''}</td></tr></tfoot></table>`; } }
       if(conj){
         head=`<th class="th-tam">Tam.</th><th class="th-emb" colspan="4">Body</th><th class="th-emb" colspan="4">Calça</th>`;
         const head2=`<th class="th-tam"></th><th class="th-emb">✓ Embal.</th><th class="th-fuchi">Fuchi</th><th class="th-2q">2ª Qual.</th><th class="th-sobra">Sobra</th><th class="th-emb">✓ Embal.</th><th class="th-fuchi">Fuchi</th><th class="th-2q">2ª Qual.</th><th class="th-sobra">Sobra</th>`;
